@@ -1,0 +1,51 @@
+name: Build desktop apps
+on: workflow_dispatch
+permissions:
+  contents: read
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            artifact: skills-manager-windows-x64
+          - os: ubuntu-22.04
+            artifact: skills-manager-linux-x64
+          - os: macos-15
+            artifact: skills-manager-macos
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Test the native installer and Git operations
+        run: cargo test --locked --release
+      - name: Build Windows executable
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          cargo build --release --locked
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          New-Item -ItemType Directory -Force -Path dist/windows-x64
+          Copy-Item -LiteralPath target/release/skills-manager.exe -Destination 'dist/windows-x64/Skills Manager.exe'
+          Copy-Item -LiteralPath LICENSE -Destination dist/windows-x64/LICENSE.txt
+          Compress-Archive -LiteralPath 'dist/windows-x64/Skills Manager.exe','dist/windows-x64/LICENSE.txt' -DestinationPath dist/skills-manager-windows-x64.zip -Force
+      - name: Build Linux executable
+        if: runner.os == 'Linux'
+        run: |
+          cargo build --release --locked
+          mkdir -p dist/linux-x64
+          cp target/release/skills-manager dist/linux-x64/
+          cp LICENSE dist/linux-x64/LICENSE.txt
+          tar -czf dist/skills-manager-linux-x64.tar.gz -C dist/linux-x64 skills-manager LICENSE.txt
+      - name: Build macOS app
+        if: runner.os == 'macOS'
+        run: |
+          sh packaging/macos.sh
+          ditto -c -k --keepParent "dist/macos/Skills Manager.app" dist/skills-manager-macos.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.artifact }}
+          path: |
+            dist/*.zip
+            dist/*.tar.gz
+          if-no-files-found: error

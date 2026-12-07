@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleName</key><string>Skills Manager</string>
+    <key>CFBundleDisplayName</key><string>Skills Manager</string>
+    <key>CFBundleIdentifier</key><string>dev.skills-manager.desktop</string>
+    <key>CFBundleExecutable</key><string>skills-manager</string>
+    <key>CFBundleIconFile</key><string>skills-manager.icns</string>
+    <key>CFBundlePackageType</key><string>APPL</string>
+    <key>CFBundleShortVersionString</key><string>0.3.3</string>
+    <key>CFBundleVersion</key><string>7</string>
+    <key>NSHumanReadableCopyright</key><string>Copyright (c) 2026 Skills Manager contributors</string>
+    <key>NSHighResolutionCapable</key><true/>
+</dict>
+</plist>
