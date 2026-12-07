@@ -8,11 +8,13 @@ Skills Manager is a native Rust desktop app for local and GitHub-hosted AI skill
 
 ## Open the app
 
+Download the archive for your operating system from the [latest release](https://github.com/4xura/skills-manager/releases/latest).
+
 - **Windows x64** · Extract `skills-manager-windows-x64.zip` and open `Skills Manager.exe`.
 - **Linux x64** · Extract `skills-manager-linux-x64.tar.gz` and run `./skills-manager`.
 - **macOS** · Open `Skills Manager.app` from a native Mac build.
 
-Local release archives are in `dist/`. [Build from source](docs/setup.md#build-from-source)
+[Build from source](docs/setup.md#build-from-source)
 
 ## 1. Add collections and sources
 
