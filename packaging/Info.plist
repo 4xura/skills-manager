@@ -8,8 +8,8 @@
     <key>CFBundleExecutable</key><string>skills-manager</string>
     <key>CFBundleIconFile</key><string>skills-manager.icns</string>
     <key>CFBundlePackageType</key><string>APPL</string>
-    <key>CFBundleShortVersionString</key><string>0.3.3</string>
-    <key>CFBundleVersion</key><string>7</string>
+    <key>CFBundleShortVersionString</key><string>0.3.4</string>
+    <key>CFBundleVersion</key><string>8</string>
     <key>NSHumanReadableCopyright</key><string>Copyright (c) 2026 Skills Manager contributors</string>
     <key>NSHighResolutionCapable</key><true/>
 </dict>

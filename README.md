@@ -28,11 +28,13 @@ For a single skill or bundle, choose **Add source**. **Local folder** indexes th
 
 ## 2. Install one shared copy
 
-In **Skill locations**, click **Shared install**. For a bundle, check the skills you want. The example installs `outline` and `proofread`. A dash in a library checkbox means only part of the bundle is installed at that location.
+In **Skill locations**, click **Shared install**. For a bundle, check the skills you want. The example installs `outline` and `proofread`. An outlined amber dash means some skills are installed at that location. A solid purple check means all are installed.
 
 ![Install shared copy dialog with outline and proofread checked and style-guide unchecked.](docs/images/shared-install.webp)
 
 Ordinary skills live in `~/.agents/skills/`, where Codex, OpenCode, Pi, and DeepSeek Harness can discover them. **Claude link** points Claude Code to the same files. Clearing the link keeps the shared copy.
+
+![Writing-kit has all three skills installed in the shared location, with only some linked to Claude.](docs/images/skill-locations.png)
 
 <details>
 <summary>Work with several packages at once</summary>

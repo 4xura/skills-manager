@@ -491,35 +491,46 @@ pub fn toggle(
             Sense::hover()
         },
     );
-    response.widget_info(|| {
-        WidgetInfo::selected(WidgetType::Checkbox, enabled, state == Some(true), &label)
+    response.widget_info(|| match state {
+        Some(checked) => WidgetInfo::selected(WidgetType::Checkbox, enabled, checked, &label),
+        None => WidgetInfo::labeled(WidgetType::Checkbox, enabled, &label),
     });
     let box_rect = Rect::from_center_size(rect.center(), Vec2::splat(17.));
-    let active = state != Some(false);
-    let border = if enabled && (active || response.hovered() || response.has_focus()) {
-        t.accent
-    } else if enabled {
-        t.muted
+    let border = match state {
+        None => t.warn,
+        Some(true) => t.accent,
+        Some(false) if !enabled => t.line,
+        Some(false) if response.hovered() || response.has_focus() => t.accent,
+        Some(false) => t.muted,
+    };
+    let border = if !enabled && state != Some(false) {
+        t.panel.lerp_to_gamma(border, 0.72)
     } else {
-        t.line
+        border
+    };
+    let fill = match state {
+        None => t.panel.lerp_to_gamma(t.warn, 0.10),
+        Some(true) => border,
+        Some(false) => t.inset,
     };
     ui.painter().rect(
         box_rect,
         4.,
-        if active { border } else { t.inset },
+        fill,
         Stroke::new(1.2_f32, border),
         StrokeKind::Inside,
     );
     let c = box_rect.center();
-    let stroke = Stroke::new(1.75_f32, t.accent_ink);
     if state == Some(true) {
         ui.painter().add(Shape::line(
             vec![c + vec2(-4., 0.), c + vec2(-1., 3.), c + vec2(4., -3.)],
-            stroke,
+            Stroke::new(1.75_f32, t.accent_ink),
         ));
     } else if state.is_none() {
-        ui.painter()
-            .line_segment([c + vec2(-4., 0.), c + vec2(4., 0.)], stroke);
+        ui.painter().line_segment(
+            [c + vec2(-4.5, 0.), c + vec2(4.5, 0.)],
+            Stroke::new(2.0_f32, border),
+        );
     }
     if response.has_focus() {
         ui.painter().rect_stroke(
