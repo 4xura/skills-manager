@@ -43,6 +43,40 @@ pub struct Skill {
     pub description: String,
     pub relative: PathBuf,
 }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum InstallStatus {
+    Installed,
+    Partial,
+    Available,
+    External,
+    Incomplete,
+    NeedsAttention,
+    OtherProfile,
+}
+
+impl InstallStatus {
+    pub const ALL: [Self; 7] = [
+        Self::Installed,
+        Self::Partial,
+        Self::Available,
+        Self::External,
+        Self::Incomplete,
+        Self::NeedsAttention,
+        Self::OtherProfile,
+    ];
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Installed => "Installed",
+            Self::Partial => "Partial",
+            Self::Available => "Available",
+            Self::External => "External",
+            Self::Incomplete => "Incomplete",
+            Self::NeedsAttention => "Needs attention",
+            Self::OtherProfile => "Other profile",
+        }
+    }
+}
 #[derive(Clone, Debug)]
 pub struct Package {
     pub id: String,
@@ -95,29 +129,64 @@ impl Package {
             )
         }
     }
-    pub fn state(&self) -> &'static str {
+    // A receipt determines what this package can modify. A different package
+    // can already supply the same name at one or both discovery locations.
+    pub fn skill_status(&self, name: &str) -> InstallStatus {
         if self.other_profile {
-            "Other profile"
-        } else if self.incomplete
-            || (self.recipe.adapter.is_none()
-                && self.installed.iter().any(|n| {
-                    self.locations.get(n).is_some_and(|v| {
-                        !v.shared.present() && !v.claude.present() && !v.has_claude_variant
-                    })
-                }))
-        {
-            "Incomplete"
-        } else if self.problem.is_some() {
-            "Needs attention"
-        } else if !self.recorded && self.has_installation() {
-            "External"
-        } else if !self.recorded {
-            "Available"
-        } else if !self.skills.iter().all(|s| self.installed.contains(&s.name)) {
-            "Partial"
-        } else {
-            "Installed"
+            return InstallStatus::OtherProfile;
         }
+        let present = self.locations.get(name).is_some_and(|slot| {
+            slot.shared.present() || slot.claude.present() || slot.has_claude_variant
+        });
+        if self.installed.contains(name) {
+            if present || self.recipe.adapter.is_some() {
+                InstallStatus::Installed
+            } else {
+                InstallStatus::Incomplete
+            }
+        } else if present || self.external.contains_key(name) {
+            InstallStatus::External
+        } else {
+            InstallStatus::Available
+        }
+    }
+
+    pub fn present_count(&self) -> usize {
+        self.skills
+            .iter()
+            .filter(|s| {
+                matches!(
+                    self.skill_status(&s.name),
+                    InstallStatus::Installed | InstallStatus::External
+                )
+            })
+            .count()
+    }
+
+    pub fn install_status(&self) -> InstallStatus {
+        if self.other_profile {
+            InstallStatus::OtherProfile
+        } else if self.incomplete
+            || self
+                .installed
+                .iter()
+                .any(|n| self.skill_status(n) == InstallStatus::Incomplete)
+        {
+            InstallStatus::Incomplete
+        } else if self.problem.is_some() {
+            InstallStatus::NeedsAttention
+        } else if !self.recorded && self.has_installation() {
+            InstallStatus::External
+        } else if !self.recorded {
+            InstallStatus::Available
+        } else if self.present_count() < self.skills.len() {
+            InstallStatus::Partial
+        } else {
+            InstallStatus::Installed
+        }
+    }
+    pub fn state(&self) -> &'static str {
+        self.install_status().label()
     }
 }
 #[derive(Default)]

@@ -61,6 +61,12 @@ Click a package’s tag to categorize the whole bundle, or check individual skil
 
 ![The Editorial category and a search for proofread narrow the library to writing-kit.](docs/images/filter.webp)
 
+Choose **All statuses → Partial** to find packages with missing skills. In package details, choose **All skills → Not installed** to see which ones are missing. The **Updates** page filters by Git status, including **Update available** and **Check failed**.
+
+If another package supplies a skill with the same name, the library counts it as present. **Managed elsewhere** shows those skills. Sync and Uninstall only act on the selected package’s own installations.
+
+![The status menu beside All sources, with available, installed and partially installed packages in the library.](docs/images/status-filter.webp)
+
 ## 5. Update GitHub skills
 
 Choose **Check updates**. You can keep browsing, add a source, or cancel the check while it runs.

@@ -6,7 +6,7 @@ use std::sync::mpsc::{Receiver, TryRecvError};
 use crate::git::Status;
 use crate::install::Action;
 use crate::jobs::{self, Event, Selection, Task};
-use crate::library::{Library, Package};
+use crate::library::{InstallStatus, Library, Package};
 use crate::locations::{Location, LocationChange};
 use crate::providers::Agent;
 use crate::settings::Settings;
@@ -22,6 +22,58 @@ pub enum Page {
     Settings,
     Categories,
     Activity,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum UpdateFilter {
+    Behind,
+    Current,
+    Ahead,
+    Diverged,
+    Failed,
+    Unchecked,
+}
+
+impl UpdateFilter {
+    fn from_check(check: Option<&Status>) -> Self {
+        match check {
+            Some(Status::Behind(_)) => Self::Behind,
+            Some(Status::Current) => Self::Current,
+            Some(Status::Ahead(_)) => Self::Ahead,
+            Some(Status::Diverged) => Self::Diverged,
+            Some(Status::Failed(_)) => Self::Failed,
+            None => Self::Unchecked,
+        }
+    }
+    fn label(self) -> &'static str {
+        match self {
+            Self::Behind => "Update available",
+            Self::Current => "Up to date",
+            Self::Ahead => "Ahead",
+            Self::Diverged => "Branches diverged",
+            Self::Failed => "Check failed",
+            Self::Unchecked => "Unchecked",
+        }
+    }
+}
+
+fn status_menu<T: Copy + PartialEq>(
+    ui: &mut Ui,
+    selected: &mut Option<T>,
+    choices: impl IntoIterator<Item = T>,
+    label: impl Fn(T) -> &'static str,
+) {
+    ComboBox::from_id_salt("package-status")
+        .width(164.)
+        .height(360.)
+        .truncate()
+        .selected_text(selected.map_or("All statuses", &label))
+        .show_ui(ui, |ui| {
+            ui.selectable_value(selected, None, "All statuses");
+            for item in choices {
+                ui.selectable_value(selected, Some(item), label(item));
+            }
+        });
 }
 impl Page {
     fn title(self) -> &'static str {
@@ -46,6 +98,16 @@ pub enum Dialog {
     Remove(Selection),
     Update(Vec<jobs::UpdateItem>, bool),
 }
+pub(crate) fn refresh_selection(selected: &mut BTreeSet<String>, old: &Package, fresh: &Package) {
+    let all = !old.skills.is_empty() && old.skills.iter().all(|s| selected.contains(&s.name));
+    let current: BTreeSet<_> = fresh.skills.iter().map(|s| s.name.clone()).collect();
+    if all {
+        *selected = current;
+    } else {
+        selected.retain(|name| current.contains(name));
+    }
+}
+
 pub struct App {
     pub cfg: Settings,
     pub data: PathBuf,
@@ -63,6 +125,7 @@ pub struct App {
     pub focus: String,
     pub scope: BTreeSet<String>,
     scope_filter: String,
+    skill_status: Option<InstallStatus>,
     pub rule_filter: String,
     pub rule_reader: Agent,
     pub add_git: bool,
@@ -72,6 +135,8 @@ pub struct App {
     pub filter: String,
     pub category: String,
     pub kind: usize,
+    install_filter: Option<InstallStatus>,
+    update_filter: Option<UpdateFilter>,
     rx: Option<Receiver<Event>>,
     search_focus: bool,
     close_after_job: bool,
@@ -129,6 +194,7 @@ impl App {
             focus: String::new(),
             scope: BTreeSet::new(),
             scope_filter: String::new(),
+            skill_status: None,
             rule_filter: String::new(),
             rule_reader: Agent::Codex,
             add_git: false,
@@ -138,6 +204,8 @@ impl App {
             filter: String::new(),
             category: String::new(),
             kind: 0,
+            install_filter: None,
+            update_filter: None,
             rx: None,
             search_focus: false,
             close_after_job: false,
@@ -212,6 +280,17 @@ impl App {
                         };
                         path(&lib) == path(&self.lib)
                     });
+                    if let Some(previous) = self.lib.packages.iter().find(|p| p.id == self.focus)
+                        && let Some(fresh) = lib.packages.iter().find(|p| p.id == self.focus)
+                    {
+                        refresh_selection(&mut self.scope, previous, fresh);
+                        if fresh.skills.len() <= 10 {
+                            self.scope_filter.clear();
+                        }
+                        if fresh.skills.len() <= 1 || fresh.other_profile {
+                            self.skill_status = None;
+                        }
+                    }
                     self.lib = lib;
                     if let Some(path) = self.reveal_source.take()
                         && let Some(p) = self.lib.packages.iter().find(|p| p.repo == path)
@@ -237,8 +316,6 @@ impl App {
                             .map(|p| p.id.clone())
                             .unwrap_or_default();
                         self.set_focus(&id);
-                    } else if let Some(p) = self.lib.packages.iter().find(|p| p.id == self.focus) {
-                        self.scope.retain(|s| p.skills.iter().any(|x| &x.name == s));
                     }
                 }
                 Ok(Event::Settings(settings)) => {
@@ -294,6 +371,7 @@ impl App {
         }
         self.focus = id.into();
         self.scope_filter.clear();
+        self.skill_status = None;
         self.scope = self
             .lib
             .packages
@@ -302,12 +380,17 @@ impl App {
             .map(|p| p.skills.iter().map(|s| s.name.clone()).collect())
             .unwrap_or_default();
     }
-    pub fn open_page(&mut self, page: Page) {
-        self.page = page;
-        self.selected.clear();
+    fn clear_filters(&mut self) {
         self.filter.clear();
         self.category.clear();
         self.kind = 0;
+        self.install_filter = None;
+        self.update_filter = None;
+    }
+    pub fn open_page(&mut self, page: Page) {
+        self.page = page;
+        self.selected.clear();
+        self.clear_filters();
         if matches!(page, Page::Settings | Page::Categories) {
             self.draft = self.cfg.clone();
             if page == Page::Categories {
@@ -325,6 +408,12 @@ impl App {
             .filter(|(_, p)| {
                 (self.page != Page::Installed || p.has_installation())
                     && (self.page != Page::Updates || p.git.is_some())
+                    && self
+                        .install_filter
+                        .is_none_or(|filter| p.install_status() == filter)
+                    && self.update_filter.is_none_or(|filter| {
+                        UpdateFilter::from_check(self.checks.get(&p.id)) == filter
+                    })
                     && (self.category.is_empty()
                         || self.cfg.categories.package(p) == self.category
                         || p.skills
@@ -513,7 +602,13 @@ impl App {
                                         .clicked()
                                     {
                                         let off = self.category == cat;
-                                        self.open_page(Page::Library);
+                                        if !matches!(
+                                            self.page,
+                                            Page::Library | Page::Installed | Page::Updates
+                                        ) {
+                                            self.open_page(Page::Library);
+                                        }
+                                        self.category.clear();
                                         if !off {
                                             self.category = cat;
                                         }
@@ -623,35 +718,47 @@ impl App {
             });
         });
     }
+    fn package_search(&mut self, ui: &mut Ui, width: f32) {
+        let t = self.theme;
+        Frame::new()
+            .fill(t.inset)
+            .stroke(Stroke::new(1.0_f32, t.line))
+            .corner_radius(6)
+            .inner_margin(Margin::symmetric(9, 0))
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    let (r, _) = ui.allocate_exact_size(Vec2::splat(16.), Sense::hover());
+                    style::icon(ui.painter(), r, Icon::Search, t.muted);
+                    let edit = ui.add(
+                        crate::style::text_field(&mut self.filter)
+                            .desired_width((width - 48.).max(45.))
+                            .margin(Margin::ZERO)
+                            .frame(false)
+                            .hint_text("Search packages or skills")
+                            .id_salt("search"),
+                    );
+                    if self.search_focus {
+                        edit.request_focus();
+                        self.search_focus = false;
+                    }
+                });
+            });
+    }
     fn filters(&mut self, ui: &mut Ui) {
         let t = self.theme;
+        let compact_categories = ui.ctx().content_rect().width() < 1050.;
+        let available = ui.available_width();
+        let menu_width = 172.
+            + if self.page != Page::Updates { 132. } else { 0. }
+            + if compact_categories { 144. } else { 0. };
+        let stacked = available - menu_width < 225.;
+        if stacked {
+            self.package_search(ui, available);
+        }
         ui.horizontal(|ui| {
-            let compact_categories = ui.ctx().content_rect().width() < 1050.;
-            let search_w =
-                (ui.available_width() - 142. - if compact_categories { 122. } else { 0. }).max(90.);
-            Frame::new()
-                .fill(t.inset)
-                .stroke(Stroke::new(1.0_f32, t.line))
-                .corner_radius(6)
-                .inner_margin(Margin::symmetric(9, 0))
-                .show(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        let (r, _) = ui.allocate_exact_size(Vec2::splat(16.), Sense::hover());
-                        style::icon(ui.painter(), r, Icon::Search, t.muted);
-                        let edit = ui.add(
-                            crate::style::text_field(&mut self.filter)
-                                .desired_width((search_w - 48.).max(45.))
-                                .margin(Margin::ZERO)
-                                .frame(false)
-                                .hint_text("Search packages or skills")
-                                .id_salt("search"),
-                        );
-                        if self.search_focus {
-                            edit.request_focus();
-                            self.search_focus = false;
-                        }
-                    });
-                });
+            if !stacked {
+                self.package_search(ui, available - menu_width);
+            }
             if compact_categories {
                 let text = if self.category.is_empty() {
                     "Categories".into()
@@ -659,7 +766,8 @@ impl App {
                     self.cfg.categories.definition(&self.category).name
                 };
                 ComboBox::from_id_salt("category-filter")
-                    .width(108.)
+                    .width(136.)
+                    .truncate()
                     .selected_text(text)
                     .show_ui(ui, |ui| {
                         ui.selectable_value(&mut self.category, String::new(), "All categories");
@@ -670,13 +778,35 @@ impl App {
             }
             if self.page != Page::Updates {
                 ComboBox::from_id_salt("source-kind")
-                    .width(116.)
+                    .width(124.)
                     .selected_text(["All sources", "GitHub", "Local"][self.kind])
                     .show_ui(ui, |ui| {
                         for (i, name) in ["All sources", "GitHub", "Local"].iter().enumerate() {
                             ui.selectable_value(&mut self.kind, i, *name);
                         }
                     });
+                status_menu(
+                    ui,
+                    &mut self.install_filter,
+                    InstallStatus::ALL.into_iter().filter(|status| {
+                        self.page != Page::Installed || *status != InstallStatus::Available
+                    }),
+                    InstallStatus::label,
+                );
+            } else {
+                status_menu(
+                    ui,
+                    &mut self.update_filter,
+                    [
+                        UpdateFilter::Behind,
+                        UpdateFilter::Current,
+                        UpdateFilter::Ahead,
+                        UpdateFilter::Diverged,
+                        UpdateFilter::Failed,
+                        UpdateFilter::Unchecked,
+                    ],
+                    UpdateFilter::label,
+                );
             }
         });
         if !self.category.is_empty()
@@ -805,12 +935,12 @@ impl App {
                         }
                     } else if (!self.filter.is_empty()
                         || !self.category.is_empty()
-                        || self.kind != 0)
+                        || self.kind != 0
+                        || self.install_filter.is_some()
+                        || self.update_filter.is_some())
                         && ui.button("Clear filters").clicked()
                     {
-                        self.filter.clear();
-                        self.category.clear();
-                        self.kind = 0;
+                        self.clear_filters();
                     }
                 }
             });
@@ -881,14 +1011,14 @@ impl App {
                 };
                 let right = right_edge - 9.;
                 let show_state = if show_locations {
-                    target.width() > 395.
+                    target.width() >= 300.
                 } else {
                     r.width() > 350.
                 };
                 let end = if show_state {
                     right
                         - if show_locations {
-                            88.
+                            104.
                         } else {
                             112.
                         }
@@ -1097,21 +1227,28 @@ impl App {
         {
             self.dialog = Some(Dialog::Assign(vec![(p.clone(), None)]));
         }
+        let external: Vec<_> = p
+            .skills
+            .iter()
+            .filter(|s| p.skill_status(&s.name) == InstallStatus::External)
+            .collect();
         if p.problem.is_none() || self.checks.contains_key(&p.id) {
             ui.horizontal_wrapped(|ui| {
                 if p.problem.is_none() {
-                    let state = p.state();
-                    let label = if state == "Partial" {
-                        let installed = p
-                            .skills
-                            .iter()
-                            .filter(|s| p.installed.contains(&s.name))
-                            .count();
-                        format!("{installed} of {} installed", p.skills.len())
+                    let state = p.install_status();
+                    let label = if state == InstallStatus::Partial
+                        || state == InstallStatus::Installed && !external.is_empty()
+                    {
+                        format!("{} of {} installed", p.present_count(), p.skills.len())
                     } else {
-                        state.into()
+                        state.label().into()
                     };
-                    t.badge(ui, &label, if p.recorded { t.good } else { t.muted });
+                    let color = match state {
+                        InstallStatus::Installed => t.good,
+                        InstallStatus::Partial | InstallStatus::Incomplete => t.warn,
+                        _ => t.muted,
+                    };
+                    t.badge(ui, &label, color);
                 }
                 if let Some(s) = self.checks.get(&p.id) {
                     t.badge(
@@ -1126,8 +1263,16 @@ impl App {
                 }
             });
         }
-        let names = p.unit_names();
-        let subset = (!self.scope.is_empty() && self.scope != names).then(|| self.scope.clone());
+        if p.recorded && !external.is_empty() {
+            if let [skill] = external.as_slice() {
+                t.sub(ui, self.external_description(&skill.name));
+            } else {
+                t.sub(
+                    ui,
+                    format!("{} skills are managed elsewhere.", external.len()),
+                );
+            }
+        }
         if let Some(e) = &p.problem {
             Frame::new()
                 .fill(t.panel.lerp_to_gamma(t.warn, 0.08))
@@ -1240,24 +1385,60 @@ impl App {
                     .desired_width(ui.available_width()),
             );
         }
+        if p.skills.len() > 1 && !p.other_profile {
+            let label = |status: InstallStatus| match status {
+                InstallStatus::Installed => "Managed here",
+                InstallStatus::External => "Managed elsewhere",
+                InstallStatus::Available => "Not installed",
+                _ => status.label(),
+            };
+            ComboBox::from_id_salt(("skill-status", &p.id))
+                .width(ui.available_width())
+                .selected_text(self.skill_status.map_or("All skills", label))
+                .show_ui(ui, |ui| {
+                    ui.selectable_value(&mut self.skill_status, None, "All skills");
+                    for status in [
+                        InstallStatus::Installed,
+                        InstallStatus::External,
+                        InstallStatus::Available,
+                        InstallStatus::Incomplete,
+                    ] {
+                        let count = p
+                            .skills
+                            .iter()
+                            .filter(|s| p.skill_status(&s.name) == status)
+                            .count();
+                        if count > 0 {
+                            ui.selectable_value(
+                                &mut self.skill_status,
+                                Some(status),
+                                format!("{} ({count})", label(status)),
+                            );
+                        }
+                    }
+                });
+        }
         let needle = self.scope_filter.trim().to_lowercase();
         let matches: Vec<_> = p
             .skills
             .iter()
             .filter(|skill| {
                 skill.name.contains(&needle)
+                    && self
+                        .skill_status
+                        .is_none_or(|status| p.skill_status(&skill.name) == status)
                     && (self.category.is_empty()
                         || self.cfg.categories.skill(&p, &skill.name) == self.category
                         || self.cfg.categories.package(&p) == self.category)
             })
             .collect();
         if p.skills.len() > 1 {
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 if ui
-                    .button(if needle.is_empty() {
+                    .button(if matches.len() == p.skills.len() {
                         "All"
                     } else {
-                        "Only matches"
+                        "Shown"
                     })
                     .clicked()
                 {
@@ -1266,20 +1447,32 @@ impl App {
                 if ui.button("None").clicked() {
                     self.scope.clear();
                 }
-                t.sub(ui, format!("{} selected", self.scope.len()));
+                let selected = matches
+                    .iter()
+                    .filter(|s| self.scope.contains(&s.name))
+                    .count();
+                t.sub(ui, format!("{selected} selected"));
             });
         }
         ScrollArea::vertical()
-            .id_salt(("scope", &p.id))
+            .id_salt(("scope", &p.id, self.skill_status.map(InstallStatus::label)))
             .max_height(142.)
             .auto_shrink([false, true])
             .show(ui, |ui| {
-                if matches.is_empty() && !needle.is_empty() {
+                if matches.is_empty() && !p.skills.is_empty() {
                     t.sub(ui, "No matching skills");
                 }
-                for s in matches {
+                for s in &matches {
                     let mut on = self.scope.contains(&s.name);
-                    let res = ui.checkbox(&mut on, &s.name).on_hover_text(&s.description);
+                    let status = p.skill_status(&s.name);
+                    let res = ui.checkbox(&mut on, &s.name).on_hover_ui(|ui| {
+                        if status == InstallStatus::External {
+                            ui.label(self.external_description(&s.name));
+                        } else {
+                            ui.strong(status.label());
+                        }
+                        ui.label(&s.description);
+                    });
                     if res.changed() {
                         if on {
                             self.scope.insert(s.name.clone());
@@ -1305,45 +1498,70 @@ impl App {
                     }
                 }
             });
-        if p.skills.len() > 1 && !self.scope.is_empty() && ui.link("Tag selected skills…").clicked()
+        let selected: BTreeSet<_> = matches
+            .iter()
+            .filter(|s| self.scope.contains(&s.name))
+            .map(|s| s.name.clone())
+            .collect();
+        if p.skills.len() > 1 && !selected.is_empty() && ui.link("Tag selected skills…").clicked()
         {
-            self.dialog = Some(Dialog::Assign(vec![(p.clone(), Some(self.scope.clone()))]));
+            self.dialog = Some(Dialog::Assign(vec![(p.clone(), Some(selected.clone()))]));
         }
         ui.add_space(4.);
         ui.separator();
         ui.add_space(4.);
+        let selected_owned: BTreeSet<_> = selected.intersection(&p.installed).cloned().collect();
         ui.horizontal_wrapped(|ui| {
             if ui
                 .add_enabled(
                     !self.busy
                         && p.removable()
                         && p.problem.is_none()
-                        && !self.scope.is_disjoint(&p.installed),
+                        && !selected_owned.is_empty(),
                     Button::new("Sync"),
                 )
                 .clicked()
             {
-                let selected = self.scope.intersection(&p.installed).cloned().collect();
                 self.start(
                     ui.ctx(),
                     "Syncing installed skills",
-                    Task::Sync(Box::new(p.clone()), selected),
+                    Task::Sync(Box::new(p.clone()), selected_owned.clone()),
                 );
             }
             if ui
                 .add_enabled(
-                    !self.busy && p.removable() && (!self.scope.is_empty() || p.skills.is_empty()),
+                    !self.busy
+                        && p.removable()
+                        && (!selected_owned.is_empty() || p.skills.is_empty()),
                     Button::new("Uninstall…"),
                 )
                 .clicked()
             {
-                self.dialog = Some(Dialog::Remove(vec![(p.clone(), subset.clone())]));
+                let subset = (!p.skills.is_empty() && selected_owned != p.installed)
+                    .then_some(selected_owned);
+                self.dialog = Some(Dialog::Remove(vec![(p.clone(), subset)]));
             }
         });
     }
+    fn external_description(&self, name: &str) -> String {
+        let owner = self
+            .lib
+            .packages
+            .iter()
+            .find(|p| !p.other_profile && p.id != self.focus && p.installed.contains(name));
+        match owner {
+            Some(p) => format!("{name} is managed by {}.", title(p)),
+            None => format!("{name} is managed outside this package."),
+        }
+    }
+
     fn catalog_view(&mut self, ui: &mut Ui) {
         let t = self.theme;
         let rows = self.filtered();
+        if self.install_filter.is_some() || self.update_filter.is_some() {
+            self.selected
+                .retain(|id| rows.iter().any(|&index| self.lib.packages[index].id == *id));
+        }
         if !rows.iter().any(|i| self.lib.packages[*i].id == self.focus)
             && let Some(i) = rows.first()
         {

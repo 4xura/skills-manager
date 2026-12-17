@@ -11,7 +11,7 @@ use std::sync::{
 
 use crate::git::{self, Status};
 use crate::install::{self, Action};
-use crate::library::{self, Library, Package};
+use crate::library::{self, InstallStatus, Library, Package};
 use crate::locations::LocationChange;
 use crate::providers::Agent;
 use crate::settings::Settings;
@@ -458,7 +458,11 @@ pub(crate) fn sync_installed(cfg: &Settings, before: &Package, fresh: &Package) 
             .filter(|t| t.any() && before.coverage.values().all(|v| v == t))
     {
         for n in declared.difference(&before.installed) {
-            active.insert(n.clone(), defaults);
+            // An upstream addition can have the same name as another source's
+            // existing installation. Keep that installation with its owner.
+            if fresh.skill_status(n) == InstallStatus::Available {
+                active.insert(n.clone(), defaults);
+            }
         }
     }
     ensure!(

@@ -515,6 +515,63 @@ fn reader_permission_and_sync_preserve_other_readers_and_unselected_skills() -> 
 }
 
 #[test]
+fn updates_count_existing_skills_without_taking_ownership() -> Result<()> {
+    use crate::library::InstallStatus;
+    let mut f = Fixture::new()?;
+    for name in ["outline", "review"] {
+        f.source(&format!("kit/skills/{name}"), name)?;
+    }
+    let other = f.source("other", "notes")?;
+    library::add_local(&mut f.cfg, &f.dir.join("kit"))?;
+    library::add_local(&mut f.cfg, &other)?;
+    for p in library::scan(&f.cfg).packages {
+        f.change(&p, Action::Install, None)?;
+    }
+    let kit = || {
+        library::scan(&f.cfg)
+            .packages
+            .into_iter()
+            .find(|p| p.repo.ends_with("kit"))
+            .unwrap()
+    };
+    let before = kit();
+    let owned = before.installed.clone();
+    let other_content = fs::read(f.path("skills/notes/SKILL.md"))?;
+    let added = f.source("kit/skills/notes", "notes")?;
+    fs::write(
+        added.join("SKILL.md"),
+        "---\nname: notes\ndescription: Different source\n---\n",
+    )?;
+    let current = kit();
+    assert_eq!(current.state(), "Installed");
+    assert_eq!(current.present_count(), 3);
+    assert_eq!(current.installed, owned);
+    assert_eq!(current.skill_status("notes"), InstallStatus::External);
+    for location in Location::ALL {
+        let column = current.location_column(location);
+        assert_eq!((column.present, column.total), (3, 3));
+        assert!(!column.candidates.contains("notes"));
+    }
+    let mut all = owned.clone();
+    app::refresh_selection(&mut all, &before, &current);
+    assert_eq!(all, current.unit_names());
+    let mut subset = BTreeSet::from(["review".to_owned()]);
+    app::refresh_selection(&mut subset, &before, &current);
+    assert_eq!(subset, BTreeSet::from(["review".to_owned()]));
+    jobs::sync_installed(&f.cfg, &before, &current)?;
+    assert_eq!(kit().installed, owned);
+    assert_eq!(fs::read(f.path("skills/notes/SKILL.md"))?, other_content);
+    f.source("kit/skills/new", "new")?;
+    let partial = kit();
+    assert_eq!(partial.install_status(), InstallStatus::Partial);
+    assert_eq!(partial.present_count(), 3);
+    assert_eq!(partial.skill_status("new"), InstallStatus::Available);
+    fs::remove_file(f.path("skills/outline/SKILL.md"))?;
+    assert_eq!(kit().install_status(), InstallStatus::Incomplete);
+    Ok(())
+}
+
+#[test]
 fn mixed_bundles_count_disk_locations_and_linking_installs_missing_skills() -> Result<()> {
     let mut f = Fixture::new()?;
     for n in ["alpha", "beta", "gamma"] {
